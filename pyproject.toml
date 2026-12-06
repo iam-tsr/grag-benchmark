@@ -1,0 +1,20 @@
+[project]
+name = "deepeval-manuindex"
+version = "0.1.0"
+description = "DeepEval benchmark for RAG retrieval and generation"
+readme = "README.md"
+authors = [
+    { name = "TSR" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "datasets>=4,<5",
+    "deepeval>=4.3,<5",
+    "faiss-cpu",
+    "langchain-core",
+    "langchain-text-splitters",
+    "langsmith>=0.4,<1",
+    "numpy",
+    "openai>=3.65.0",
+    "rank-bm25",
+]

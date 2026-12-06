@@ -1,0 +1,7 @@
+__pycache__/
+.pytest_cache/
+.venv/
+.deepeval/
+.env
+.env.local
+*manu_index*

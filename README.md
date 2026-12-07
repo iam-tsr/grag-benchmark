@@ -13,7 +13,7 @@ export OPENAI_API_KEY=local  # use a real key if the endpoint requires one
 MODEL='Qwen/Qwen2.5-3B-Instruct-GGUF:Q8_0'
 export RAG_SUMMARY_MODEL="$MODEL"
 
-uv run python -m rag_benchmark --dataset neural-bridge/rag-dataset-12000 \
+uv run python -m benchmark --dataset neural-bridge/rag-dataset-12000 \
   --model "$MODEL" --limit 5 --output reports/neural-bridge-5.json
 ```
 

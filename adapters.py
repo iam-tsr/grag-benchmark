@@ -4,6 +4,7 @@ import os
 from collections.abc import Sequence
 from functools import partial
 from importlib import import_module
+from itertools import islice
 from typing import Literal
 
 from openai import OpenAI
@@ -11,14 +12,18 @@ from openai import OpenAI
 from embed import OpenAIEmbeddings
 
 
+base_url = os.environ.get("OPENAI_BASE_URL", "http://localhost:8080/v1")
+api_key = os.environ.get("OPENAI_API_KEY", "local")
+summary_model=os.environ.get("RAG_SUMMARY_MODEL", "gpt-5.4-mini")
+
 def build_manuindex(
     documents: Sequence[str], *, variant: Literal["og", "light", "shadow"] = "shadow",
 ):
     backend = import_module(f"manu_index_{variant}")
     index = backend.ManuIndex(
-        api_key=os.environ.get("OPENAI_API_KEY", "sk-..."),
-        base_url=os.environ.get("OPENAI_BASE_URL", "http://localhost:8080/v1"),
-        model_name=os.environ.get("RAG_SUMMARY_MODEL", "gpt-4o-mini"),
+        api_key=api_key,
+        base_url=base_url,
+        model_name=summary_model,
         embeddings=OpenAIEmbeddings(),
         datastore=backend.LocalDataStore("manu_index_store"),
     )
@@ -29,6 +34,24 @@ def build_manuindex(
         return index.search(question, top_k=k)
 
     return retrieve
+
+
+def build_hierarchical_rag(documents: Sequence[str]):
+    from hierarchical_rag import ingest, retrieve
+
+    embeddings = OpenAIEmbeddings()
+    store = ingest(
+        documents, embeddings, base_url=base_url, api_key=api_key,
+        summary_model=summary_model,
+    )
+
+    def search(question: str, k: int) -> list[str]:
+        if k <= 0:
+            return []
+        chunks = retrieve(question, store, embeddings, k_chunks=k)
+        return [chunk["text"] for chunk in islice(chunks, k)]
+
+    return search
 
 
 MANUINDEX_RETRIEVERS = {

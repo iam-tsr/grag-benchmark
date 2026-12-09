@@ -16,7 +16,7 @@ from langsmith import Client, evaluate, tracing_context
 from langsmith.schemas import Example
 from openai import OpenAI
 
-from adapters import MANUINDEX_RETRIEVERS, build_openai_generator
+from adapters import MANUINDEX_RETRIEVERS, build_hierarchical_rag, build_openai_generator
 from metrics import GENERATION_KEYS, RETRIEVAL_KEYS, Judge, rag_metrics
 
 type Retriever = Callable[[str, int], Iterable[str]]
@@ -24,6 +24,7 @@ type RetrieverFactory = Callable[[Sequence[str]], Retriever]
 type Generator = Callable[[str, Sequence[str]], str]
 
 TOP_K = 5
+BUILTIN_RETRIEVERS = {**MANUINDEX_RETRIEVERS, "hierarchical-rag": build_hierarchical_rag}
 
 
 def run_benchmark(
@@ -139,7 +140,7 @@ def main() -> None:
     parser.add_argument("--limit", type=int, help="Index and score only the first N rows")
     parser.add_argument(
         "--retriever", default="manuindex",
-        help="manuindex-og, manuindex-light, manuindex-shadow, or module:factory "
+        help="manuindex-og, manuindex-light, manuindex-shadow, hierarchical-rag, or module:factory "
              "(default: manuindex, an alias for manuindex-shadow)",
     )
     parser.add_argument("--output", type=Path, help="Write a JSON report with scores and retrieval timing")
@@ -158,7 +159,7 @@ def main() -> None:
     if not judge_model:
         parser.error("--judge-model is required with --generator")
 
-    build_retriever = MANUINDEX_RETRIEVERS.get(args.retriever) or _load_callable(args.retriever)
+    build_retriever = BUILTIN_RETRIEVERS.get(args.retriever) or _load_callable(args.retriever)
     generate = build_openai_generator(args.model) if args.model else _load_callable(args.generator)
 
     rows = load_dataset(args.dataset, name=args.config, split=args.split, revision=args.revision)

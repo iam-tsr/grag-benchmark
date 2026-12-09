@@ -52,20 +52,25 @@ uv run python -m benchmark \
   --output reports/custom.json
 ```
 
-Use `--model` instead of `--generator` to compare retrievers with the same built-in generator. It requests concise, self-contained answers based only on the retrieved excerpts, or an abstention if there is insufficient evidence. To index and score retrieval without generating answers:
-
-```bash
-uv run python -m benchmark --retrieval-only --judge-model "$MODEL" --limit 5 \
-  --output reports/retrieval-only.json
-```
+Use `--model` instead of `--generator` to compare retrievers with the same built-in generator. It requests concise, self-contained answers based only on the retrieved excerpts, or an abstention if there is insufficient evidence.
 
 ### ManuIndex
 
-`--retriever manuindex` uses `ManuIndex.add_document()` and `ManuIndex.search()` with a fresh in-memory datastore. Set `RAG_SUMMARY_MODEL` for the chat endpoint configured above. ManuIndex summarizes and embeds only the selected rows, even in retrieval-only mode.
+Select a built-in ManuIndex variant with `--retriever manuindex-og`, `--retriever manuindex-light`, or `--retriever manuindex-shadow`. Omitting `--retriever` or passing `--retriever manuindex` selects Shadow.
+
+Set `RAG_SUMMARY_MODEL` for the chat endpoint configured above when ingesting documents.
 
 ```bash
-uv run python -m benchmark --retriever manuindex --model "$MODEL" --limit 5 \
-  --output reports/manuindex.json
+uv run python -m benchmark --retriever manuindex-light --model "$MODEL" --limit 5 \
+  --output reports/manuindex-light.json
+```
+
+For Shadow, set `RAG_SHADOW_DATASTORE=manu_index_store` to persist its SQLite index in that directory. Reruns with the same ordered corpus and indexing model settings reuse completed documents, including after an interrupted run. Different corpora or model settings get separate database files. Use a fresh directory if the model behind an unchanged endpoint and model ID has changed. Do not run multiple builders against the same index concurrently.
+
+```bash
+RAG_SHADOW_DATASTORE=manu_index_store uv run python -m benchmark \
+  --dataset neural-bridge/rag-dataset-12000 --retriever manuindex-shadow \
+  --model "$MODEL" --limit 100 --output reports/neural-bridge-shadow-100.json
 ```
 
 ### Other datasets
@@ -83,6 +88,8 @@ Use `--dataset owner/name` with optional `--config`, `--split`, and `--revision`
 | `answer_relevance` | Generation | Whether the answer directly addresses the question and helps answer it, without consulting the reference. |
 | `groundedness` | Generation | Whether every factual claim in the answer is supported by the retrieved chunks. An explicit abstention can be grounded without being correct or helpful. |
 
-Retrieval-only mode emits the first three scores. Empty retrieval scores zero on all three. The relevance and groundedness grades are binary per question. Scores are averaged equally across questions; terminal scores are percentages and JSON scores are on a 0–1 scale.
+Every run reports all six scores. Empty retrieval gets zero on the three retrieval metrics. The relevance and groundedness grades are binary per question. Scores are averaged equally across questions; terminal scores are percentages and JSON scores are on a 0–1 scale.
+
+The JSON report records `retrieval_time_seconds` per question and `average_retrieval_time_seconds` across all scored questions. The terminal prints the average. Timing includes the retriever call and consumption of up to five ranked chunks; it excludes indexing, answer generation, and judge scoring.
 
 Contextual recall, contextual precision, and answer correctness retain the intent of the previous DeepEval metrics, but use new judge prompts and a new correctness rubric. Re-run baselines before comparing scores; these are not interchangeable with either DeepEval scores or older lexical AR@5, F1, or generation AR scores.

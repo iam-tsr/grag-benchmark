@@ -80,7 +80,7 @@ def _feedback(key: str, score: float, reason: str) -> dict:
     return {"key": key, "score": score, "comment": reason}
 
 
-def rag_metrics(judge: Judge, *, include_generation: bool):
+def rag_metrics(judge: Judge):
     def contextual_scores(inputs: dict, outputs: dict, reference_outputs: dict) -> list[dict]:
         chunks = outputs["retrieved_chunks"]
         if not chunks:
@@ -164,7 +164,4 @@ def rag_metrics(judge: Judge, *, include_generation: bool):
         )
         return _feedback("groundedness", float(grade.score), grade.reason)
 
-    evaluators = [contextual_scores, retrieval_relevance]
-    if include_generation:
-        evaluators.extend([answer_correctness, answer_relevance, groundedness])
-    return evaluators
+    return [contextual_scores, retrieval_relevance, answer_correctness, answer_relevance, groundedness]

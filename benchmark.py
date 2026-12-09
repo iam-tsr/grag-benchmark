@@ -8,6 +8,7 @@ from importlib import import_module
 from itertools import islice
 from pathlib import Path
 from statistics import fmean
+from time import perf_counter
 from uuid import uuid4
 
 from datasets import Dataset, load_dataset
@@ -15,7 +16,7 @@ from langsmith import Client, evaluate, tracing_context
 from langsmith.schemas import Example
 from openai import OpenAI
 
-from adapters import build_manuindex, build_openai_generator
+from adapters import MANUINDEX_RETRIEVERS, build_openai_generator
 from metrics import GENERATION_KEYS, RETRIEVAL_KEYS, Judge, rag_metrics
 
 type Retriever = Callable[[str, int], Iterable[str]]
@@ -28,7 +29,7 @@ TOP_K = 5
 def run_benchmark(
     rows: Dataset,
     build_retriever: RetrieverFactory,
-    generate: Generator | None = None,
+    generate: Generator,
     *,
     judge: Judge,
     limit: int | None = None,
@@ -44,19 +45,21 @@ def run_benchmark(
     if count < len(rows):
         rows = rows.select(range(count))
 
-    include_generation = generate is not None
-    score_keys = RETRIEVAL_KEYS + GENERATION_KEYS if include_generation else RETRIEVAL_KEYS
+    score_keys = RETRIEVAL_KEYS + GENERATION_KEYS
 
     def target(inputs: dict) -> dict:
         question = inputs["question"]
+        started = perf_counter()
         ranked = retrieve(question, TOP_K)
         if isinstance(ranked, str):
             raise TypeError("retrieve() must return ranked chunk strings, not a single string")
         chunks = list(islice(ranked, TOP_K))
-        output = generate(question, tuple(chunks)) if generate is not None else None
-        if generate is not None and not isinstance(output, str):
+        retrieval_time_seconds = perf_counter() - started
+        output = generate(question, tuple(chunks))
+        if not isinstance(output, str):
             raise TypeError("generate() must return an answer string")
-        return {"answer": output, "retrieved_chunks": chunks}
+        return {"answer": output, "retrieved_chunks": chunks,
+                "retrieval_time_seconds": retrieval_time_seconds}
 
     questions = rows.select_columns(["question", "answer"])
     data = (
@@ -76,7 +79,7 @@ def run_benchmark(
         result = evaluate(
             target,
             data=data,
-            evaluators=rag_metrics(judge, include_generation=include_generation),
+            evaluators=rag_metrics(judge),
             client=client,
             max_concurrency=0,
             upload_runs=False,
@@ -101,6 +104,7 @@ def run_benchmark(
             "gold_answer": example.outputs["answer"],
             "generated_answer": run.outputs["answer"],
             "retrieved_chunks": run.outputs["retrieved_chunks"],
+            "retrieval_time_seconds": run.outputs["retrieval_time_seconds"],
             "scores": {key: float(feedback[key].score) for key in score_keys},
             "reasons": {key: feedback[key].comment for key in score_keys},
         })
@@ -110,6 +114,7 @@ def run_benchmark(
     return {
         "examples_scored": len(examples),
         "corpus_documents": len(rows),
+        "average_retrieval_time_seconds": fmean(row["retrieval_time_seconds"] for row in examples),
         "scores": {key: fmean(row["scores"][key] for row in examples) for key in score_keys},
         "examples": examples,
     }
@@ -132,15 +137,18 @@ def main() -> None:
     parser.add_argument("--split", default="test", help="Dataset split (default: test)")
     parser.add_argument("--revision", help="Dataset revision to pin for repeatable runs")
     parser.add_argument("--limit", type=int, help="Index and score only the first N rows")
-    parser.add_argument("--retriever", default="manuindex", help="manuindex, or module:factory (default: manuindex)")
-    parser.add_argument("--output", type=Path, help="Write a JSON report with aggregate and per-question scores")
+    parser.add_argument(
+        "--retriever", default="manuindex",
+        help="manuindex-og, manuindex-light, manuindex-shadow, or module:factory "
+             "(default: manuindex, an alias for manuindex-shadow)",
+    )
+    parser.add_argument("--output", type=Path, help="Write a JSON report with scores and retrieval timing")
     parser.add_argument("--judge-model", help="Judge model; defaults to --model")
     parser.add_argument("--judge-timeout", type=float, default=120,
                         help="Judge HTTP timeout in seconds (default: 120; no retries)")
     generation = parser.add_mutually_exclusive_group(required=True)
     generation.add_argument("--model", help="Chat model on the configured OpenAI-compatible endpoint")
     generation.add_argument("--generator", help="Custom generation function as module:function")
-    generation.add_argument("--retrieval-only", action="store_true", help="Skip generation scoring")
     args = parser.parse_args()
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be positive")
@@ -148,15 +156,10 @@ def main() -> None:
         parser.error("--judge-timeout must be positive and finite")
     judge_model = args.judge_model or args.model
     if not judge_model:
-        parser.error("--judge-model is required with --retrieval-only or --generator")
+        parser.error("--judge-model is required with --generator")
 
-    builtin_retrievers = {"manuindex": build_manuindex}
-    build_retriever = builtin_retrievers.get(args.retriever) or _load_callable(args.retriever)
-    generate = None
-    if args.model:
-        generate = build_openai_generator(args.model)
-    elif args.generator:
-        generate = _load_callable(args.generator)
+    build_retriever = MANUINDEX_RETRIEVERS.get(args.retriever) or _load_callable(args.retriever)
+    generate = build_openai_generator(args.model) if args.model else _load_callable(args.generator)
 
     rows = load_dataset(args.dataset, name=args.config, split=args.split, revision=args.revision)
     with OpenAI(
@@ -171,6 +174,7 @@ def main() -> None:
         )
     print(f"{args.dataset}/{args.split}: {report['examples_scored']} questions, "
           f"{report['corpus_documents']} indexed documents")
+    print(f"Average retrieval time: {report['average_retrieval_time_seconds']:.6f} s/query")
     for key, score in report["scores"].items():
         print(f"{key}: {score:.2%}")
     if args.output:

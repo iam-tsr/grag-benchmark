@@ -4,4 +4,4 @@ __pycache__/
 .deepeval/
 .env
 .env.local
-*manu_index*
+manu_index_store

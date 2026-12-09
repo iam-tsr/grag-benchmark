@@ -21,6 +21,19 @@ uv run python -m benchmark --dataset neural-bridge/rag-dataset-12000 \
 
 By default, `--model` is both the answer model and the judge. Use `--judge-model` to keep the judge fixed when comparing answer models. The judge endpoint must support OpenAI-compatible chat completions with structured output (`response_format.type: json_schema`). Set `RAG_JUDGE_BASE_URL` and `RAG_JUDGE_API_KEY` to override `OPENAI_BASE_URL` and `OPENAI_API_KEY` for judging only. `--judge-timeout` sets the judge HTTP timeout in seconds (default: 120); the judge client does not retry. Pipeline or judge failures do not produce a partial report.
 
+## Hierarchical RAG
+
+```bash
+RAG_SUMMARY_MODEL="$MODEL" RAG_EMBEDDING_MODEL=text-embedding-3-small \
+  uv run python -m benchmark --retriever hierarchical-rag --model "$MODEL" --limit 5 \
+  --output reports/hierarchical-rag.json
+```
+
+The retriever uses text directly from the dataset's `document` or `context` column. It builds in-memory FAISS HNSW indexes, ranks document summaries first, then searches their chunks and returns up to five for generation and evaluation. No input files are needed.
+
+Use an embedding model served by the configured OpenAI-compatible endpoint, or set `RAG_EMBEDDING_BASE_URL` and `RAG_EMBEDDING_API_KEY` for a separate embedding endpoint.
+Import `ingest`, `retrieve`, and `HierarchicalStore` from `hierarchical_rag`. The implementation lives in `hierarchical_rag/src/`, with indexing and retrieval in `index.py` and FAISS persistence in `store.py`.
+
 ## Plug in your pipeline
 
 Expose a factory that receives the corpus texts once and returns a `retrieve(question, k)` callable. Return chunk **text** in rank order, best first. The optional `generate(question, chunks)` callable receives the same top-five chunks being scored and returns the answer text. Neither callable receives gold answers.

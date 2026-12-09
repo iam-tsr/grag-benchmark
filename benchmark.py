@@ -8,15 +8,15 @@ from importlib import import_module
 from itertools import islice
 from pathlib import Path
 from statistics import fmean
+from uuid import uuid4
 
 from datasets import Dataset, load_dataset
-from deepeval import evaluate
-from deepeval.evaluate import AsyncConfig, CacheConfig, DisplayConfig
-from deepeval.models import DeepEvalBaseLLM, LocalModel
-from deepeval.test_case import LLMTestCase
+from langsmith import Client, evaluate, tracing_context
+from langsmith.schemas import Example
+from openai import OpenAI
 
 from adapters import build_manuindex, build_openai_generator
-from metrics import rag_metrics
+from metrics import GENERATION_KEYS, RETRIEVAL_KEYS, Judge, rag_metrics
 
 type Retriever = Callable[[str, int], Iterable[str]]
 type RetrieverFactory = Callable[[Sequence[str]], Retriever]
@@ -30,7 +30,7 @@ def run_benchmark(
     build_retriever: RetrieverFactory,
     generate: Generator | None = None,
     *,
-    judge: DeepEvalBaseLLM,
+    judge: Judge,
     limit: int | None = None,
 ) -> dict:
     """Index and score the first `limit` rows, or the whole split if unset."""
@@ -44,13 +44,11 @@ def run_benchmark(
     if count < len(rows):
         rows = rows.select(range(count))
 
-    metrics = rag_metrics(judge, include_generation=generate is not None)
+    include_generation = generate is not None
+    score_keys = RETRIEVAL_KEYS + GENERATION_KEYS if include_generation else RETRIEVAL_KEYS
 
-    retrieve = build_retriever(list(rows[text_column]))
-    cases = []
-    questions = rows.select_columns(["question", "answer"])
-    for index, row in enumerate(questions):
-        question = row["question"]
+    def target(inputs: dict) -> dict:
+        question = inputs["question"]
         ranked = retrieve(question, TOP_K)
         if isinstance(ranked, str):
             raise TypeError("retrieve() must return ranked chunk strings, not a single string")
@@ -58,39 +56,61 @@ def run_benchmark(
         output = generate(question, tuple(chunks)) if generate is not None else None
         if generate is not None and not isinstance(output, str):
             raise TypeError("generate() must return an answer string")
-        cases.append(LLMTestCase(
-            name=f"row-{index}",
-            input=question,
-            expected_output=row["answer"],
-            actual_output=output,
-            retrieval_context=chunks,
-            additional_metadata={"row": index},
-        ))
+        return {"answer": output, "retrieved_chunks": chunks}
 
-    result = evaluate(
-        test_cases=cases,
-        metrics=metrics,
-        async_config=AsyncConfig(run_async=False),
-        cache_config=CacheConfig(write_cache=False),
-        display_config=DisplayConfig(print_results=False, show_indicator=False, inspect_after_run=False),
+    questions = rows.select_columns(["question", "answer"])
+    data = (
+        Example(
+            id=uuid4(),
+            inputs={"question": row["question"]},
+            outputs={"answer": row["answer"]},
+            metadata={"row": index},
+        )
+        for index, row in enumerate(questions)
     )
+
+    with tracing_context(enabled=False, parent=False):
+        # Default auto-batching starts a background API capability check even without uploads.
+        client = Client(auto_batch_tracing=False, tracing_mode="langsmith")
+        retrieve = build_retriever(list(rows[text_column]))
+        result = evaluate(
+            target,
+            data=data,
+            evaluators=rag_metrics(judge, include_generation=include_generation),
+            client=client,
+            max_concurrency=0,
+            upload_runs=False,
+            disable_evaluator_tracing=True,
+        )
+
     examples = []
-    for case in result.test_results:
-        metric_data = case.metrics_data or []
+    for item in result:
+        example, run = item["example"], item["run"]
+        row = example.metadata["row"]
+        if run.error or run.outputs is None:
+            raise RuntimeError(f"RAG pipeline failed on row {row}: {run.error or 'no outputs'}")
+        feedback = {metric.key: metric for metric in item["evaluation_results"]["results"]}
+        for key in score_keys:
+            metric = feedback.get(key)
+            if metric is None or metric.score is None:
+                detail = metric.comment if metric else "see the LangSmith evaluator error above"
+                raise RuntimeError(f"{key} failed on row {row}: {detail}")
         examples.append({
-            **case.metadata,
-            "question": case.input,
-            "gold_answer": case.expected_output,
-            "generated_answer": case.actual_output,
-            "retrieved_chunks": case.retrieval_context,
-            "scores": {metric.name: metric.score for metric in metric_data},
-            "reasons": {metric.name: metric.reason for metric in metric_data},
+            "row": row,
+            "question": example.inputs["question"],
+            "gold_answer": example.outputs["answer"],
+            "generated_answer": run.outputs["answer"],
+            "retrieved_chunks": run.outputs["retrieved_chunks"],
+            "scores": {key: float(feedback[key].score) for key in score_keys},
+            "reasons": {key: feedback[key].comment for key in score_keys},
         })
 
+    if len(examples) != count:
+        raise RuntimeError(f"Expected results for {count} questions, got {len(examples)}")
     return {
         "examples_scored": len(examples),
         "corpus_documents": len(rows),
-        "scores": {metric.__name__: fmean(row["scores"][metric.__name__] for row in examples) for metric in metrics},
+        "scores": {key: fmean(row["scores"][key] for row in examples) for key in score_keys},
         "examples": examples,
     }
 
@@ -114,7 +134,9 @@ def main() -> None:
     parser.add_argument("--limit", type=int, help="Index and score only the first N rows")
     parser.add_argument("--retriever", default="manuindex", help="manuindex, or module:factory (default: manuindex)")
     parser.add_argument("--output", type=Path, help="Write a JSON report with aggregate and per-question scores")
-    parser.add_argument("--judge-model", help="DeepEval judge model; defaults to --model")
+    parser.add_argument("--judge-model", help="Judge model; defaults to --model")
+    parser.add_argument("--judge-timeout", type=float, default=120,
+                        help="Judge HTTP timeout in seconds (default: 120; no retries)")
     generation = parser.add_mutually_exclusive_group(required=True)
     generation.add_argument("--model", help="Chat model on the configured OpenAI-compatible endpoint")
     generation.add_argument("--generator", help="Custom generation function as module:function")
@@ -122,18 +144,11 @@ def main() -> None:
     args = parser.parse_args()
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be positive")
+    if not 0 < args.judge_timeout < float("inf"):
+        parser.error("--judge-timeout must be positive and finite")
     judge_model = args.judge_model or args.model
     if not judge_model:
         parser.error("--judge-model is required with --retrieval-only or --generator")
-
-    judge = LocalModel(
-        model=judge_model,
-        base_url=os.environ.get("RAG_JUDGE_BASE_URL")
-        or os.environ.get("OPENAI_BASE_URL", "http://localhost:8080/v1"),
-        api_key=os.environ.get("RAG_JUDGE_API_KEY") or os.environ.get("OPENAI_API_KEY", "local"),
-        temperature=0,
-        generation_kwargs={"response_format": {"type": "json_object"}},
-    )
 
     builtin_retrievers = {"manuindex": build_manuindex}
     build_retriever = builtin_retrievers.get(args.retriever) or _load_callable(args.retriever)
@@ -144,21 +159,33 @@ def main() -> None:
         generate = _load_callable(args.generator)
 
     rows = load_dataset(args.dataset, name=args.config, split=args.split, revision=args.revision)
-    report = run_benchmark(rows, build_retriever, generate, judge=judge, limit=args.limit)
+    with OpenAI(
+        base_url=os.environ.get("RAG_JUDGE_BASE_URL")
+        or os.environ.get("OPENAI_BASE_URL", "http://localhost:8080/v1"),
+        api_key=os.environ.get("RAG_JUDGE_API_KEY") or os.environ.get("OPENAI_API_KEY", "local"),
+        timeout=args.judge_timeout,
+        max_retries=0,
+    ) as client:
+        report = run_benchmark(
+            rows, build_retriever, generate, judge=Judge(client, judge_model), limit=args.limit,
+        )
     print(f"{args.dataset}/{args.split}: {report['examples_scored']} questions, "
           f"{report['corpus_documents']} indexed documents")
     for key, score in report["scores"].items():
         print(f"{key}: {score:.2%}")
     if args.output:
         report["run"] = {
+            "evaluation": "langsmith-local",
             "dataset": args.dataset,
             "config": rows.info.config_name,
             "split": args.split,
             "revision": args.revision,
+            "limit": args.limit,
             "retriever": args.retriever,
             "generator": args.generator,
             "model": args.model,
             "judge_model": judge_model,
+            "judge_timeout_seconds": args.judge_timeout,
         }
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

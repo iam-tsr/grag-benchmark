@@ -17,7 +17,7 @@ api_key = os.environ.get("OPENAI_API_KEY", "local")
 summary_model=os.environ.get("RAG_SUMMARY_MODEL", "gpt-5.4-mini")
 
 def build_manuindex(
-    documents: Sequence[str], *, variant: Literal["og", "light", "shadow"] = "shadow",
+    documents: Sequence[str], *, variant: Literal["og", "shadow"] = "shadow",
 ):
     backend = import_module(f"manu_index_{variant}")
     index = backend.ManuIndex(
@@ -27,8 +27,8 @@ def build_manuindex(
         embeddings=OpenAIEmbeddings(),
         datastore=backend.LocalDataStore("manu_index_store"),
     )
-    for document in documents:
-        index.add_document(document)
+    # for document in documents:
+    #     index.add_document(document)
 
     def retrieve(question: str, k: int) -> list[str]:
         return index.search(question, top_k=k)
@@ -57,7 +57,6 @@ def build_hierarchical_rag(documents: Sequence[str]):
 MANUINDEX_RETRIEVERS = {
     "manuindex": build_manuindex,
     "manuindex-og": partial(build_manuindex, variant="og"),
-    "manuindex-light": partial(build_manuindex, variant="light"),
     "manuindex-shadow": build_manuindex,
 }
 

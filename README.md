@@ -69,14 +69,9 @@ Use `--model` instead of `--generator` to compare retrievers with the same built
 
 ### ManuIndex
 
-Select a built-in ManuIndex variant with `--retriever manuindex-og`, `--retriever manuindex-light`, or `--retriever manuindex-shadow`. Omitting `--retriever` or passing `--retriever manuindex` selects Shadow.
+Select a built-in ManuIndex variant with `--retriever manuindex-og` or `--retriever manuindex-shadow`. Omitting `--retriever` or passing `--retriever manuindex` selects Shadow.
 
 Set `RAG_SUMMARY_MODEL` for the chat endpoint configured above when ingesting documents.
-
-```bash
-uv run python -m benchmark --retriever manuindex-light --model "$MODEL" --limit 5 \
-  --output reports/manuindex-light.json
-```
 
 For Shadow, set `RAG_SHADOW_DATASTORE=manu_index_store` to persist its SQLite index in that directory. Reruns with the same ordered corpus and indexing model settings reuse completed documents, including after an interrupted run. Different corpora or model settings get separate database files. Use a fresh directory if the model behind an unchanged endpoint and model ID has changed. Do not run multiple builders against the same index concurrently.
 

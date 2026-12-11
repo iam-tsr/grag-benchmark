@@ -140,7 +140,7 @@ def main() -> None:
     parser.add_argument("--limit", type=int, help="Index and score only the first N rows")
     parser.add_argument(
         "--retriever", default="manuindex",
-        help="manuindex-og, manuindex-light, manuindex-shadow, hierarchical-rag, or module:factory "
+        help="manuindex-og, manuindex-shadow, hierarchical-rag, or module:factory "
              "(default: manuindex, an alias for manuindex-shadow)",
     )
     parser.add_argument("--output", type=Path, help="Write a JSON report with scores and retrieval timing")
